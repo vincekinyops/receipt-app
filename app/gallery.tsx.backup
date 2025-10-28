@@ -1,0 +1,371 @@
+import React, { useState, useEffect } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  FlatList,
+  TouchableOpacity,
+  Alert,
+  Platform,
+  Modal,
+} from "react-native";
+import { Image } from "expo-image";
+import * as MediaLibrary from "expo-media-library";
+import { useFocusEffect } from "@react-navigation/native";
+import { useGalleryRefresh } from "./GalleryContext";
+import { Ionicons } from "@expo/vector-icons";
+import {
+  GestureHandlerRootView,
+  Gesture,
+  GestureDetector,
+} from "react-native-gesture-handler";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  runOnJS,
+} from "react-native-reanimated";
+
+const RECEIPT_ALBUM_NAME = "Receipt App";
+
+interface PhotoItem {
+  id: string;
+  uri: string;
+  createdAt: string;
+}
+
+interface PhotoGroup {
+  month: string;
+  photos: PhotoItem[];
+}
+
+export default function Gallery() {
+  const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [permission, setPermission] = useState<boolean | null>(null);
+  const [selectedPhoto, setSelectedPhoto] = useState<PhotoItem | null>(null);
+  const [modalVisible, setModalVisible] = useState(false);
+  const [groupBy, setGroupBy] = useState<"monthly" | "weekly">("monthly");
+  const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
+  const [showFilters, setShowFilters] = useState(false);
+  const { refreshTrigger } = useGalleryRefresh();
+  const scale = useSharedValue(1);
+
+  useEffect(() => {
+    requestPermission();
+  }, []);
+
+  // Auto-refresh when gallery tab is focused
+  useFocusEffect(
+    React.useCallback(() => {
+      if (permission === true) {
+        loadPhotos();
+      }
+    }, [permission])
+  );
+
+  // Refresh when a new photo is saved
+  useEffect(() => {
+    if (permission === true && refreshTrigger > 0) {
+      loadPhotos();
+    }
+  }, [refreshTrigger, permission]);
+
+  const requestPermission = async () => {
+    const { status } = await MediaLibrary.requestPermissionsAsync();
+    setPermission(status === "granted");
+    
+    if (status === "granted") {
+      loadPhotos();
+    } else {
+      Alert.alert(
+        "Permission Required",
+        "Please grant permission to access your photo library to view photos."
+      );
+    }
+  };
+
+  const loadPhotos = async () => {
+    try {
+      console.log("Loading photos from gallery...");
+      // Try to find the Receipt App album
+      const albums = await MediaLibrary.getAlbumsAsync();
+      console.log("Available albums:", albums.map(a => a.title));
+      
+      const receiptAlbum = albums.find(album => album.title === RECEIPT_ALBUM_NAME);
+      
+      if (receiptAlbum) {
+        console.log("Found receipt album:", receiptAlbum.title, "ID:", receiptAlbum.id);
+        const assets = await MediaLibrary.getAssetsAsync({
+          album: receiptAlbum,
+          first: 50,
+          mediaType: "photo",
+          sortBy: ["creationTime"],
+        });
+        
+        console.log("Found", assets.assets.length, "photos in album");
+        console.log("First asset:", assets.assets[0]);
+        
+        const photoData: PhotoItem[] = assets.assets.map((asset) => ({
+          id: asset.id,
+          uri: asset.uri,
+          createdAt: asset.creationTime,
+        }));
+        
+        console.log("Photo data:", photoData);
+        setPhotos(photoData);
+      } else {
+        console.log("Receipt album not found");
+        // Album doesn't exist yet, show empty state
+        setPhotos([]);
+      }
+    } catch (error) {
+      console.error("Error loading photos:", error);
+      Alert.alert("Error", "Failed to load photos from gallery.");
+    }
+  };
+
+  const openFullScreen = (photo: PhotoItem) => {
+    setSelectedPhoto(photo);
+    setModalVisible(true);
+    scale.value = 1;
+  };
+
+  const closeFullScreen = () => {
+    scale.value = withSpring(1);
+    setModalVisible(false);
+    setSelectedPhoto(null);
+  };
+
+  const pinchGesture = Gesture.Pinch()
+    .onUpdate((e) => {
+      scale.value = e.scale;
+    })
+    .onEnd(() => {
+      if (scale.value > 3) {
+        scale.value = withSpring(3);
+      } else if (scale.value < 1) {
+        scale.value = withSpring(1);
+      }
+    });
+
+  const animatedStyle = useAnimatedStyle(() => {
+    return {
+      transform: [{ scale: scale.value }],
+    };
+  });
+
+  const renderPhoto = ({ item }: { item: PhotoItem }) => (
+    <TouchableOpacity
+      style={styles.photoContainer}
+      onPress={() => openFullScreen(item)}
+    >
+      <Image
+        style={styles.photo}
+        contentFit="contain"
+        source={item.uri}
+        priority="high"
+        cachePolicy="memory-disk"
+      />
+    </TouchableOpacity>
+  );
+
+  if (permission === null) {
+    return (
+      <View style={styles.container}>
+        <Text style={styles.message}>Requesting permission...</Text>
+      </View>
+    );
+  }
+
+  if (permission === false) {
+    return (
+      <View style={styles.container}>
+        <Text style={styles.message}>
+          Permission denied. Please enable photo library access in settings.
+        </Text>
+        <TouchableOpacity style={styles.button} onPress={requestPermission}>
+          <Text style={styles.buttonText}>Retry</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  if (Platform.OS === "web") {
+    return (
+      <View style={styles.container}>
+        <View style={styles.emptyContainer}>
+          <Text style={styles.emptyText}>Gallery not supported on web</Text>
+          <Text style={styles.emptySubtext}>
+            Use a device or simulator to view the Receipt App album
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <GestureHandlerRootView style={styles.container}>
+      <View style={styles.container}>
+        {photos.length === 0 ? (
+          <View style={styles.emptyContainer}>
+            <Text style={styles.emptyText}>No receipt photos found</Text>
+            <Text style={styles.emptySubtext}>
+              Take photos using the Photo tab to see them here
+            </Text>
+            <TouchableOpacity style={styles.button} onPress={loadPhotos}>
+              <Text style={styles.buttonText}>Refresh</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <FlatList
+            data={photos}
+            renderItem={renderPhoto}
+            keyExtractor={(item) => item.id}
+            numColumns={2}
+            contentContainerStyle={styles.photoGrid}
+          />
+        )}
+      </View>
+
+      {/* Full-screen modal */}
+      <Modal
+        visible={modalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={closeFullScreen}
+      >
+        <View style={styles.fullScreenContainer}>
+          <View style={styles.fullScreenHeader}>
+            <TouchableOpacity
+              style={styles.closeButton}
+              onPress={closeFullScreen}
+            >
+              <Ionicons name="close" size={28} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+
+          {selectedPhoto && (
+            <GestureDetector
+              gesture={pinchGesture}
+            >
+              <Animated.View
+                style={[styles.fullScreenImageContainer, animatedStyle]}
+              >
+                <Image
+                  style={styles.fullScreenImage}
+                  contentFit="contain"
+                  source={selectedPhoto.uri}
+                  priority="high"
+                  cachePolicy="memory-disk"
+                />
+              </Animated.View>
+            </GestureDetector>
+          )}
+
+          {/* <View style={styles.zoomHint}>
+            <Text style={styles.zoomHintText}>Pinch to zoom</Text>
+          </View> */}
+        </View>
+      </Modal>
+    </GestureHandlerRootView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: "#FFFFFF",
+    paddingTop: 20,
+  },
+  title: {
+    fontSize: 24,
+    fontWeight: "bold",
+    textAlign: "center",
+    marginBottom: 20,
+    color: "#000000",
+  },
+  message: {
+    fontSize: 16,
+    textAlign: "center",
+    color: "#666666",
+    marginHorizontal: 20,
+  },
+  emptyContainer: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  emptyText: {
+    fontSize: 16,
+    color: "#666666",
+    marginBottom: 10,
+  },
+  emptySubtext: {
+    fontSize: 14,
+    color: "#999999",
+    textAlign: "center",
+    marginBottom: 20,
+    marginHorizontal: 20,
+  },
+  photoGrid: {
+    paddingHorizontal: 10,
+  },
+  photoContainer: {
+    flex: 1,
+    margin: 5,
+    aspectRatio: 1,
+  },
+  photo: {
+    width: "100%",
+    height: "100%",
+    borderRadius: 8,
+  },
+  button: {
+    backgroundColor: "#007AFF",
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 8,
+    marginTop: 10,
+  },
+  buttonText: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  fullScreenContainer: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.9)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  fullScreenHeader: {
+    position: "absolute",
+    top: 50,
+    right: 20,
+    zIndex: 1,
+  },
+  closeButton: {
+    padding: 10,
+  },
+  fullScreenImageContainer: {
+    width: "100%",
+    height: "100%",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  fullScreenImage: {
+    width: "100%",
+    height: "100%",
+  },
+  zoomHint: {
+    position: "absolute",
+    bottom: 20,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    padding: 10,
+    borderRadius: 10,
+  },
+  zoomHintText: {
+    color: "#FFFFFF",
+    fontSize: 18,
+  },
+});

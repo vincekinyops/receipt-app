@@ -1,0 +1,13 @@
+Replace these lines in app/gallery.tsx (lines 47-50):
+  const [groupBy, setGroupBy] = useState<"monthly" | "weekly">("monthly");
+  const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
+  const [showFilters, setShowFilters] = useState(false);
+  const { refreshTrigger } = useAppStore((state) => state.galleryRefreshTrigger);
+
+With:
+  const [showFilters, setShowFilters] = useState(false);
+  const refreshTrigger = useAppStore((state) => state.refreshTrigger);
+  const groupBy = useAppStore((state) => state.groupBy);
+  const sortOrder = useAppStore((state) => state.sortOrder);
+  const setGroupBy = useAppStore((state) => state.setGroupBy);
+  const setSortOrder = useAppStore((state) => state.setSortOrder);
