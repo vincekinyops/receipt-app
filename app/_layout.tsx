@@ -1,12 +1,14 @@
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppStore } from "../lib/store";
+import Toast from "react-native-toast-message";
 
 export default function RootLayout() {
   const theme = useAppStore((state) => state.theme);
   const isDark = theme === "dark";
   
   return (
+    <>
     <Tabs
       initialRouteName="gallery"
       screenOptions={{
@@ -69,5 +71,7 @@ export default function RootLayout() {
         }}
       />
     </Tabs>
+    <Toast />
+    </>
   );
 }

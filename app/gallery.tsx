@@ -29,6 +29,7 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from "react-native-reanimated";
+import Toast from "react-native-toast-message";
 
 const RECEIPT_ALBUM_NAME = "Receipt App";
 
@@ -206,12 +207,12 @@ export default function Gallery() {
     try {
       console.log("Loading photos from gallery...");
       const albums = await MediaLibrary.getAlbumsAsync();
-      console.log("Available albums:", albums.map((a) => a.title));
+      // console.log("Available albums:", albums.map((a) => a.title));
 
       const receiptAlbum = albums.find((album) => album.title === RECEIPT_ALBUM_NAME);
 
       if (receiptAlbum) {
-        console.log("Found receipt album:", receiptAlbum.title, "ID:", receiptAlbum.id);
+        // console.log("Found receipt album:", receiptAlbum.title, "ID:", receiptAlbum.id);
         const assets = await MediaLibrary.getAssetsAsync({
           album: receiptAlbum,
           first: 50,
@@ -219,7 +220,7 @@ export default function Gallery() {
           sortBy: ["creationTime"],
         });
 
-        console.log("Found", assets.assets.length, "photos in album");
+        // console.log("Found", assets.assets.length, "photos in album");
 
         const photoData: PhotoItem[] = assets.assets.map((asset) => ({
           id: asset.id,
@@ -227,7 +228,7 @@ export default function Gallery() {
           createdAt: asset.creationTime || 0,
         }));
 
-        console.log("Photo data:", photoData);
+        // console.log("Photo data:", photoData);
         setPhotos(photoData);
       } else {
         console.log("Receipt album not found");
@@ -338,7 +339,15 @@ export default function Gallery() {
             try {
               // Delete photos from media library
               await MediaLibrary.deleteAssetsAsync(Array.from(selectedPhotos));
-              Alert.alert("Success", `Deleted ${selectedPhotos.size} photo(s)`);
+              
+              // Show toast instead of alert
+              Toast.show({
+                type: 'success',
+                text1: 'Photos Deleted',
+                text2: `${selectedPhotos.size} photo(s) deleted`,
+                visibilityTime: 2000,
+              });
+              
               handleCancelSelection();
               loadPhotos(); // Refresh gallery
             } catch (error) {

@@ -11,14 +11,19 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
+  Image as RNImage,
 } from "react-native";
 import { CameraView, CameraType, useCameraPermissions } from "expo-camera";
 import * as MediaLibrary from "expo-media-library";
 import * as Haptics from "expo-haptics";
 import * as Location from "expo-location";
+import * as ImageManipulator from "expo-image-manipulator";
 import { useAppStore } from "../lib/store";
 import { useNavigation } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
+import { GestureHandlerRootView, PanGestureHandler } from "react-native-gesture-handler";
+import Toast from "react-native-toast-message";
 
 const RECEIPT_ALBUM_NAME = "Receipt App";
 const { width, height } = Dimensions.get("window");
@@ -56,6 +61,18 @@ export default function Photo() {
   const [currentPhotoId, setCurrentPhotoId] = useState<string>("");
   const [currentLocation, setCurrentLocation] = useState("Detecting location...");
   const [isLoadingLocation, setIsLoadingLocation] = useState(false);
+  
+  // Crop state
+  const [cropModalVisible, setCropModalVisible] = useState(false);
+  const [capturedImageUri, setCapturedImageUri] = useState<string>("");
+  const [isCropping, setIsCropping] = useState(false);
+  const [cropArea, setCropArea] = useState({
+    x: width * 0.05,
+    y: height * 0.1,
+    width: width * 0.9,
+    height: height * 0.8,
+  });
+  const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
 
   const navigation = useNavigation();
 
@@ -201,53 +218,187 @@ export default function Photo() {
           base64: false,
         });
 
-        if (mediaLibraryPermission) {
-          console.log("Saving photo to library...");
-          await MediaLibrary.saveToLibraryAsync(photo.uri);
-          console.log("Photo saved to library");
-
-          const album = await getOrCreateReceiptAlbum();
-          console.log("Using album:", album.title, "ID:", album.id);
-
-          const recentAssets = await MediaLibrary.getAssetsAsync({
-            first: 1,
-            mediaType: "photo",
-            sortBy: ["creationTime"],
-          });
-
-          if (recentAssets.assets.length > 0) {
-            const latestAsset = recentAssets.assets[0];
-            console.log("Found latest asset:", latestAsset.id);
-
-            await MediaLibrary.addAssetsToAlbumAsync([latestAsset], album, false);
-            console.log("Photo added to album successfully");
-
-            // Store the photo ID and show title modal
-            setCurrentPhotoId(latestAsset.id);
-            setPhotoTitle("");
-            setTitleModalVisible(true);
-
-            triggerRefresh();
-
-            console.log("Sound enabled:", soundEnabled);
-            if (soundEnabled) {
-              console.log("Triggering sound playback...");
-              playClickSound();
-            }
-          } else {
-            console.log("No recent assets found");
-            Alert.alert("Error", "Photo saved but could not be added to album.");
-          }
-        } else {
-          Alert.alert(
-            "Photo Captured",
-            "Photo captured but not saved to gallery. Please grant media library permission to save photos."
-          );
+        console.log("Sound enabled:", soundEnabled);
+        if (soundEnabled) {
+          console.log("Triggering sound playback...");
+          playClickSound();
         }
+
+        // Get image dimensions
+        RNImage.getSize(photo.uri, (imgWidth: number, imgHeight: number) => {
+          setImageSize({ width: imgWidth, height: imgHeight });
+          
+          // Initialize crop area (10% margin on all sides)
+          const margin = 0.1;
+          setCropArea({
+            x: imgWidth * margin,
+            y: imgHeight * margin,
+            width: imgWidth * (1 - 2 * margin),
+            height: imgHeight * (1 - 2 * margin),
+          });
+        });
+
+        // Show crop modal instead of saving directly
+        setCapturedImageUri(photo.uri);
+        setCropModalVisible(true);
       } catch (error) {
         console.error("Error taking picture:", error);
         Alert.alert("Error", "Failed to take picture. Please try again.");
       }
+    }
+  };
+
+  const handleCropImage = async () => {
+    if (!capturedImageUri) return;
+
+    try {
+      setIsCropping(true);
+
+      // Use the user-defined crop area
+      const imageInfo = await ImageManipulator.manipulateAsync(
+        capturedImageUri,
+        [
+          {
+            crop: {
+              originX: Math.round(cropArea.x),
+              originY: Math.round(cropArea.y),
+              width: Math.round(cropArea.width),
+              height: Math.round(cropArea.height),
+            },
+          },
+        ],
+        {
+          compress: 0.9,
+          format: ImageManipulator.SaveFormat.JPEG,
+        }
+      );
+
+      // Save cropped image
+      await saveCroppedImage(imageInfo.uri);
+    } catch (error) {
+      console.error("Error cropping image:", error);
+      Alert.alert("Error", "Failed to crop image. Using original.");
+      // Fallback to original image if crop fails
+      await saveCroppedImage(capturedImageUri);
+    }
+  };
+
+  const handleSkipCrop = async () => {
+    // Save without cropping
+    if (capturedImageUri) {
+      await saveCroppedImage(capturedImageUri);
+    }
+  };
+
+  const handleCornerDrag = (corner: string) => (event: any) => {
+    const { translationX, translationY } = event.nativeEvent;
+    
+    setCropArea((prev) => {
+      const newArea = { ...prev };
+      
+      // Calculate the scale factor based on how the image is displayed
+      // The image uses contentFit="contain" so we need to account for that
+      const imageAspectRatio = imageSize.width / imageSize.height;
+      const screenAspectRatio = width / height;
+      
+      let displayWidth, displayHeight, offsetX = 0, offsetY = 0;
+      
+      if (imageAspectRatio > screenAspectRatio) {
+        // Image is wider than screen
+        displayWidth = width;
+        displayHeight = width / imageAspectRatio;
+        offsetY = (height - displayHeight) / 2;
+      } else {
+        // Image is taller than screen
+        displayHeight = height;
+        displayWidth = height * imageAspectRatio;
+        offsetX = (width - displayWidth) / 2;
+      }
+      
+      const scaleX = imageSize.width / displayWidth;
+      const scaleY = imageSize.height / displayHeight;
+
+      switch (corner) {
+        case 'topLeft':
+          newArea.x = Math.max(0, prev.x + translationX * scaleX);
+          newArea.y = Math.max(0, prev.y + translationY * scaleY);
+          newArea.width = Math.max(50, prev.width - translationX * scaleX);
+          newArea.height = Math.max(50, prev.height - translationY * scaleY);
+          break;
+        case 'topRight':
+          newArea.y = Math.max(0, prev.y + translationY * scaleY);
+          newArea.width = Math.max(50, prev.width + translationX * scaleX);
+          newArea.height = Math.max(50, prev.height - translationY * scaleY);
+          break;
+        case 'bottomLeft':
+          newArea.x = Math.max(0, prev.x + translationX * scaleX);
+          newArea.width = Math.max(50, prev.width - translationX * scaleX);
+          newArea.height = Math.max(50, prev.height + translationY * scaleY);
+          break;
+        case 'bottomRight':
+          newArea.width = Math.max(50, prev.width + translationX * scaleX);
+          newArea.height = Math.max(50, prev.height + translationY * scaleY);
+          break;
+      }
+
+      // Ensure crop area stays within image bounds
+      newArea.width = Math.min(newArea.width, imageSize.width - newArea.x);
+      newArea.height = Math.min(newArea.height, imageSize.height - newArea.y);
+
+      return newArea;
+    });
+  };
+
+  const saveCroppedImage = async (imageUri: string) => {
+    try {
+      if (mediaLibraryPermission) {
+        console.log("Saving photo to library...");
+        await MediaLibrary.saveToLibraryAsync(imageUri);
+        console.log("Photo saved to library");
+
+        const album = await getOrCreateReceiptAlbum();
+        console.log("Using album:", album.title, "ID:", album.id);
+
+        const recentAssets = await MediaLibrary.getAssetsAsync({
+          first: 1,
+          mediaType: "photo",
+          sortBy: ["creationTime"],
+        });
+
+        if (recentAssets.assets.length > 0) {
+          const latestAsset = recentAssets.assets[0];
+          console.log("Found latest asset:", latestAsset.id);
+
+          await MediaLibrary.addAssetsToAlbumAsync([latestAsset], album, false);
+          console.log("Photo added to album successfully");
+
+          // Close crop modal
+          setCropModalVisible(false);
+          setCapturedImageUri("");
+          setIsCropping(false);
+
+          // Store the photo ID and show title modal
+          setCurrentPhotoId(latestAsset.id);
+          setPhotoTitle("");
+          setTitleModalVisible(true);
+
+          triggerRefresh();
+        } else {
+          console.log("No recent assets found");
+          Alert.alert("Error", "Photo saved but could not be added to album.");
+          setIsCropping(false);
+        }
+      } else {
+        Alert.alert(
+          "Permission Required",
+          "Please grant permission to save photos to your library."
+        );
+        setIsCropping(false);
+      }
+    } catch (error) {
+      console.error("Error saving image:", error);
+      Alert.alert("Error", "Failed to save image.");
+      setIsCropping(false);
     }
   };
 
@@ -285,6 +436,51 @@ export default function Photo() {
     setTitleModalVisible(false);
     setPhotoTitle("");
     Alert.alert("Success", "Receipt saved with title and location!");
+  };
+
+  const handleCancelReceipt = async () => {
+    Alert.alert(
+      "Cancel Receipt",
+      "Are you sure you want to discard this receipt? The photo will be deleted.",
+      [
+        {
+          text: "Keep Receipt",
+          style: "cancel",
+        },
+        {
+          text: "Discard",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              if (currentPhotoId) {
+                // Delete the photo from media library
+                await MediaLibrary.deleteAssetsAsync([currentPhotoId]);
+                console.log("Photo deleted:", currentPhotoId);
+                
+                // Refresh gallery
+                triggerRefresh();
+              }
+              
+                    // Close modal and reset state
+                    setTitleModalVisible(false);
+                    setPhotoTitle("");
+                    setCurrentPhotoId("");
+                    
+                    // Show toast instead of alert
+                    Toast.show({
+                      type: 'success',
+                      text1: 'Receipt Discarded',
+                      text2: 'Photo has been deleted',
+                      visibilityTime: 2000,
+                    });
+            } catch (error) {
+              console.error("Error deleting photo:", error);
+              Alert.alert("Error", "Failed to delete photo. Please try again.");
+            }
+          },
+        },
+      ]
+    );
   };
 
   if (!permission) {
@@ -350,6 +546,140 @@ export default function Photo() {
         </View>
       </View>
 
+      {/* Crop Modal */}
+      <Modal visible={cropModalVisible} transparent={false} animationType="slide">
+        <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#000000" }}>
+          {/* Preview Image */}
+          {capturedImageUri && (
+            <View style={{ flex: 1 }}>
+              <Image
+                source={{ uri: capturedImageUri }}
+                style={{ flex: 1, width: "100%", height: "100%" }}
+                contentFit="contain"
+              />
+              
+              {/* Crop Overlay */}
+              {imageSize.width > 0 && (() => {
+                // Calculate the actual display area of the image
+                const imageAspectRatio = imageSize.width / imageSize.height;
+                const screenAspectRatio = width / height;
+                
+                let displayWidth, displayHeight, offsetX = 0, offsetY = 0;
+                
+                if (imageAspectRatio > screenAspectRatio) {
+                  // Image is wider than screen
+                  displayWidth = width;
+                  displayHeight = width / imageAspectRatio;
+                  offsetY = (height - displayHeight) / 2;
+                } else {
+                  // Image is taller than screen
+                  displayHeight = height;
+                  displayWidth = height * imageAspectRatio;
+                  offsetX = (width - displayWidth) / 2;
+                }
+                
+                // Convert crop area from image coordinates to display coordinates
+                const cropDisplayX = offsetX + (cropArea.x / imageSize.width) * displayWidth;
+                const cropDisplayY = offsetY + (cropArea.y / imageSize.height) * displayHeight;
+                const cropDisplayWidth = (cropArea.width / imageSize.width) * displayWidth;
+                const cropDisplayHeight = (cropArea.height / imageSize.height) * displayHeight;
+                
+                return (
+                  <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+                    {/* Semi-transparent overlay outside crop area */}
+                    <View style={[styles.cropOverlay, { 
+                      left: 0, 
+                      top: 0, 
+                      right: 0, 
+                      height: cropDisplayY 
+                    }]} />
+                    <View style={[styles.cropOverlay, { 
+                      left: 0, 
+                      top: cropDisplayY, 
+                      width: cropDisplayX, 
+                      height: cropDisplayHeight 
+                    }]} />
+                    <View style={[styles.cropOverlay, { 
+                      right: 0, 
+                      top: cropDisplayY, 
+                      width: width - (cropDisplayX + cropDisplayWidth), 
+                      height: cropDisplayHeight 
+                    }]} />
+                    <View style={[styles.cropOverlay, { 
+                      left: 0, 
+                      bottom: 0, 
+                      right: 0, 
+                      height: height - (cropDisplayY + cropDisplayHeight) 
+                    }]} />
+                    
+                    {/* Crop Rectangle */}
+                    <View style={[styles.cropRect, {
+                      left: cropDisplayX,
+                      top: cropDisplayY,
+                      width: cropDisplayWidth,
+                      height: cropDisplayHeight,
+                    }]}>
+                      {/* Corner Handles */}
+                      <PanGestureHandler onGestureEvent={handleCornerDrag('topLeft')}>
+                        <View style={[styles.corner, styles.topLeft]} />
+                      </PanGestureHandler>
+                      <PanGestureHandler onGestureEvent={handleCornerDrag('topRight')}>
+                        <View style={[styles.corner, styles.topRight]} />
+                      </PanGestureHandler>
+                      <PanGestureHandler onGestureEvent={handleCornerDrag('bottomLeft')}>
+                        <View style={[styles.corner, styles.bottomLeft]} />
+                      </PanGestureHandler>
+                      <PanGestureHandler onGestureEvent={handleCornerDrag('bottomRight')}>
+                        <View style={[styles.corner, styles.bottomRight]} />
+                      </PanGestureHandler>
+                    </View>
+                  </View>
+                );
+              })()}
+            </View>
+          )}
+
+          {/* Controls - Overlay at bottom */}
+          <View style={styles.cropControlsOverlay}>
+            <TouchableOpacity
+              style={styles.cropButton}
+              onPress={handleCropImage}
+              disabled={isCropping}
+            >
+              {isCropping ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <>
+                  <Ionicons name="crop-outline" size={24} color="#FFFFFF" />
+                  <Text style={styles.cropButtonText}>Crop & Save</Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.cropButton, styles.skipButton]}
+              onPress={handleSkipCrop}
+              disabled={isCropping}
+            >
+              <Ionicons name="checkmark-outline" size={24} color="#FFFFFF" />
+              <Text style={styles.cropButtonText}>Use As Is</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.cropButton, styles.cancelButton]}
+              onPress={() => {
+                setCropModalVisible(false);
+                setCapturedImageUri("");
+              }}
+              disabled={isCropping}
+            >
+              <Ionicons name="close-outline" size={24} color="#FFFFFF" />
+              <Text style={styles.cropButtonText}>Retake</Text>
+            </TouchableOpacity>
+          </View>
+        </GestureHandlerRootView>
+      </Modal>
+
       {/* Title and Location Modal */}
       <Modal visible={titleModalVisible} transparent animationType="slide" onRequestClose={() => setTitleModalVisible(false)}>
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.modalContainer}>
@@ -390,10 +720,22 @@ export default function Photo() {
               </View>
             </View>
 
-            {/* Save Button */}
-            <TouchableOpacity style={styles.saveButton} onPress={handleSaveTitle}>
-              <Text style={styles.saveButtonText}>Save Receipt</Text>
-            </TouchableOpacity>
+            {/* Action Buttons */}
+            <View style={styles.buttonRow}>
+              <TouchableOpacity 
+                style={[styles.actionButton, styles.cancelButtonStyle]} 
+                onPress={handleCancelReceipt}
+              >
+                <Text style={styles.cancelButtonText}>Cancel</Text>
+              </TouchableOpacity>
+              
+              <TouchableOpacity 
+                style={[styles.actionButton, styles.saveButton]} 
+                onPress={handleSaveTitle}
+              >
+                <Text style={styles.saveButtonText}>Save Receipt</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -470,6 +812,85 @@ const createStyles = (colors: { background: string; text: string; textSecondary:
     height: 60,
     borderRadius: 30,
     backgroundColor: "#FFFFFF",
+  },
+  cropControls: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    padding: 20,
+    paddingBottom: 40,
+    backgroundColor: "rgba(0, 0, 0, 0.8)",
+  },
+  cropControlsOverlay: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    justifyContent: "space-around",
+    alignItems: "center",
+    paddingVertical: 20,
+    paddingHorizontal: 20,
+    backgroundColor: "rgba(0, 0, 0, 0.8)",
+    paddingBottom: Platform.OS === "ios" ? 40 : 20, // Account for home indicator
+  },
+  cropButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#007AFF",
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    borderRadius: 10,
+    marginBottom: 12,
+    gap: 8,
+  },
+  skipButton: {
+    backgroundColor: "#4CAF50",
+  },
+  cancelButton: {
+    backgroundColor: "#666666",
+  },
+  cropButtonText: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  cropOverlay: {
+    position: "absolute",
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+  },
+  cropRect: {
+    position: "absolute",
+    borderWidth: 2,
+    borderColor: "#00FF00",
+    borderStyle: "dashed",
+  },
+  corner: {
+    position: "absolute",
+    width: 30,
+    height: 30,
+    backgroundColor: "#00FF00",
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
+    borderRadius: 15,
+  },
+  topLeft: {
+    top: -15,
+    left: -15,
+  },
+  topRight: {
+    top: -15,
+    right: -15,
+  },
+  bottomLeft: {
+    bottom: -15,
+    left: -15,
+  },
+  bottomRight: {
+    bottom: -15,
+    right: -15,
   },
   message: {
     fontSize: 16,
@@ -551,15 +972,32 @@ const createStyles = (colors: { background: string; text: string; textSecondary:
     fontSize: 14,
     color: colors.text,
   },
-  saveButton: {
-    backgroundColor: "#007AFF",
+  buttonRow: {
+    flexDirection: "row",
+    gap: 12,
+    marginTop: 10,
+  },
+  actionButton: {
+    flex: 1,
     borderRadius: 8,
     paddingVertical: 12,
     alignItems: "center",
-    marginTop: 10,
+  },
+  saveButton: {
+    backgroundColor: "#007AFF",
   },
   saveButtonText: {
     color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  cancelButtonStyle: {
+    backgroundColor: colors.cardBackground,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  cancelButtonText: {
+    color: "#FF3B30",
     fontSize: 16,
     fontWeight: "600",
   },
